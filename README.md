@@ -4,7 +4,7 @@ An operating system for a law firm: matters, document review, legal research, cl
 
 ![The next two weeks of court and filing dates](docs/today.jpg)
 
-The firm, its clients and its disputes are invented. The 29 statutes and Supreme Court decisions in the research library are real, but the summaries are my own short paraphrases. This is a portfolio project, not legal advice.
+The firm, its clients and its disputes are invented. The 29 statutes and Supreme Court decisions in the research library are real, but the summaries are short paraphrases written for this project. This is a portfolio project, not legal advice.
 
 ## Run it
 
