@@ -140,14 +140,21 @@ export function createApp(opts: AppOptions) {
   api.get('/overview', async (c) => {
     const u = c.get('user'), t = today()
     const one = async (sql: string, ...p: (string | number)[]) => (await db.get<{ n: number }>(sql, ...p))!.n
-    const docket = await db.all<Deadline>(`SELECT d.*, m.title AS matter, m.ref FROM deadlines d JOIN matters m ON m.id = d.matter_id WHERE d.done = 0 AND d.due_on <= ? AND m.stage <> 'closed' AND ${VISIBLE} ORDER BY d.due_on, d.kind`, addDays(t, 13), u.id)
     const attention: Overview['attention'] = []
-    // One query each for all matters rather than one per matter: the database may be a network hop away
-    const [open, last, overdue, stages] = await Promise.all([
+    // One query each for all matters rather than one per matter, and all at once: the database may be a network hop away
+    const [docket, open, last, overdue, stages, approvals, matters, documents, unreviewed, enquiries, runs, my_tasks] = await Promise.all([
+      db.all<Deadline>(`SELECT d.*, m.title AS matter, m.ref FROM deadlines d JOIN matters m ON m.id = d.matter_id WHERE d.done = 0 AND d.due_on <= ? AND m.stage <> 'closed' AND ${VISIBLE} ORDER BY d.due_on, d.kind`, addDays(t, 13), u.id),
       db.all<MatterRow>(`${MATTER_SELECT} WHERE m.stage <> 'closed' AND ${VISIBLE} ORDER BY m.ref`, u.id),
       db.all<{ matter_id: string; direction: string; created_at: string }>(`SELECT x.matter_id, x.direction, x.created_at FROM messages x WHERE x.status <> 'rejected' ORDER BY x.created_at`),
       db.all<{ matter_id: string; n: number }>('SELECT matter_id, COUNT(*) AS n FROM tasks WHERE done = 0 AND due_on < ? GROUP BY matter_id', t),
       db.all<{ stage: Stage; n: number }>(`SELECT m.stage, COUNT(*) AS n FROM matters m WHERE ${VISIBLE} GROUP BY m.stage`, u.id),
+      pendingApprovals(u),
+      one(`SELECT COUNT(*) AS n FROM matters m WHERE m.stage <> 'closed' AND ${VISIBLE}`, u.id),
+      one(`SELECT COUNT(*) AS n FROM documents d JOIN matters m ON m.id = d.matter_id WHERE ${VISIBLE}`, u.id),
+      one(`SELECT COUNT(*) AS n FROM documents d JOIN matters m ON m.id = d.matter_id WHERE d.kind = 'contract' AND d.reviewed_at IS NULL AND ${VISIBLE}`, u.id),
+      one(`SELECT COUNT(*) AS n FROM enquiries WHERE status = 'new'`),
+      listRuns(db, u, null, 4),
+      db.all<Overview['my_tasks'][number]>(`SELECT t.*, u.name AS assignee, m.ref FROM tasks t JOIN matters m ON m.id = t.matter_id LEFT JOIN users u ON u.id = t.assignee_id WHERE t.done = 0 AND t.assignee_id = ? AND ${VISIBLE} ORDER BY t.due_on IS NULL, t.due_on LIMIT 8`, u.id, u.id),
     ])
     const lastOf = new Map(last.map((x) => [x.matter_id, x])), lateOf = new Map(overdue.map((x) => [x.matter_id, x.n]))
     for (const m of open) {
@@ -160,14 +167,10 @@ export function createApp(opts: AppOptions) {
       else if (!m.next_date) add('No next date is set')
     }
     const out: Overview = {
-      today: t, docket, attention, approvals: (await pendingApprovals(u)).filter((a) => a.status === 'pending').length,
-      counts: {
-        matters: await one(`SELECT COUNT(*) AS n FROM matters m WHERE m.stage <> 'closed' AND ${VISIBLE}`, u.id), documents: await one(`SELECT COUNT(*) AS n FROM documents d JOIN matters m ON m.id = d.matter_id WHERE ${VISIBLE}`, u.id),
-        unreviewed: await one(`SELECT COUNT(*) AS n FROM documents d JOIN matters m ON m.id = d.matter_id WHERE d.kind = 'contract' AND d.reviewed_at IS NULL AND ${VISIBLE}`, u.id), enquiries: await one(`SELECT COUNT(*) AS n FROM enquiries WHERE status = 'new'`),
-      },
+      today: t, docket, attention, approvals: approvals.filter((a) => a.status === 'pending').length,
+      counts: { matters, documents, unreviewed, enquiries },
       stages: STAGES.map((stage) => ({ stage, n: stages.find((x) => x.stage === stage)?.n ?? 0 })),
-      runs: await listRuns(db, u, null, 4),
-      my_tasks: await db.all(`SELECT t.*, u.name AS assignee, m.ref FROM tasks t JOIN matters m ON m.id = t.matter_id LEFT JOIN users u ON u.id = t.assignee_id WHERE t.done = 0 AND t.assignee_id = ? AND ${VISIBLE} ORDER BY t.due_on IS NULL, t.due_on LIMIT 8`, u.id, u.id),
+      runs, my_tasks,
     }
     return c.json(out)
   })
@@ -200,14 +203,19 @@ export function createApp(opts: AppOptions) {
   api.get('/matters', async (c) => c.json(await db.all<MatterRow>(`${MATTER_SELECT} WHERE ${VISIBLE} ORDER BY m.stage = 'closed', next_date NULLS LAST`, c.get('user').id)))
   api.get('/matters/:id', async (c) => {
     const u = c.get('user'), mid = (await requireMatter(db, u, c.req.param('id'))).id
-    const m = (await db.get<MatterRow>(`${MATTER_SELECT} WHERE m.id = ?`, mid))!
-    const full: MatterFull = {
-      ...m, team: await db.all('SELECT u.id, u.name, u.email, u.role FROM matter_members mm JOIN users u ON u.id = mm.user_id WHERE mm.matter_id = ? ORDER BY u.role DESC, u.name', mid),
-      parties: await db.all('SELECT id, name, role FROM parties WHERE matter_id = ?', mid), deadlines: await db.all('SELECT * FROM deadlines WHERE matter_id = ? ORDER BY done, due_on', mid),
-      tasks: await db.all('SELECT t.*, u.name AS assignee FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id WHERE t.matter_id = ? ORDER BY t.done, t.due_on IS NULL, t.due_on', mid),
-      documents: await db.all(`${DOC_SELECT} WHERE d.matter_id = ? ORDER BY d.created_at DESC`, mid), messages: await db.all('SELECT id, matter_id, direction, author, body, created_at, status FROM messages WHERE matter_id = ? ORDER BY created_at', mid),
-      time: await timeFor(db, u, mid), runs: await listRuns(db, u, mid), activity: await db.all('SELECT a.id, a.at, u.name AS user, a.action, a.detail FROM audit a LEFT JOIN users u ON u.id = a.user_id WHERE a.matter_id = ? ORDER BY a.id DESC LIMIT 30', mid),
-    }
+    const [m, team, parties, deadlines, tasks, documents, messages, time, runs, activity] = await Promise.all([
+      db.get<MatterRow>(`${MATTER_SELECT} WHERE m.id = ?`, mid),
+      db.all<MatterFull['team'][number]>('SELECT u.id, u.name, u.email, u.role FROM matter_members mm JOIN users u ON u.id = mm.user_id WHERE mm.matter_id = ? ORDER BY u.role DESC, u.name', mid),
+      db.all<MatterFull['parties'][number]>('SELECT id, name, role FROM parties WHERE matter_id = ?', mid),
+      db.all<MatterFull['deadlines'][number]>('SELECT * FROM deadlines WHERE matter_id = ? ORDER BY done, due_on', mid),
+      db.all<MatterFull['tasks'][number]>('SELECT t.*, u.name AS assignee FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id WHERE t.matter_id = ? ORDER BY t.done, t.due_on IS NULL, t.due_on', mid),
+      db.all<MatterFull['documents'][number]>(`${DOC_SELECT} WHERE d.matter_id = ? ORDER BY d.created_at DESC`, mid),
+      db.all<MatterFull['messages'][number]>('SELECT id, matter_id, direction, author, body, created_at, status FROM messages WHERE matter_id = ? ORDER BY created_at', mid),
+      timeFor(db, u, mid),
+      listRuns(db, u, mid),
+      db.all<MatterFull['activity'][number]>('SELECT a.id, a.at, u.name AS user, a.action, a.detail FROM audit a LEFT JOIN users u ON u.id = a.user_id WHERE a.matter_id = ? ORDER BY a.id DESC LIMIT 30', mid),
+    ])
+    const full: MatterFull = { ...m!, team, parties, deadlines, tasks, documents, messages, time, runs, activity }
     return c.json(full)
   })
   api.patch('/matters/:id', async (c) => {
