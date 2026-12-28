@@ -2,6 +2,8 @@
 
 An operating system for a law firm: a dashboard, calendar, matters, contract review, legal research, client messages, time and fees, and workflows that stop for a partner's approval. TypeScript throughout, with a real API, database, logins and access rules behind the interface.
 
+**[Try it live](https://pleadwell.vercel.app)**: pick a role and walk in, no password. The data is wiped and made again each day.
+
 ![The dashboard: open matters, what needs a partner, and matters opened and closed](docs/today.jpg)
 
 The firm, its clients and its disputes are invented. The 29 statutes and Supreme Court decisions in the research library are real, but the summaries are short paraphrases written for this project. This is a portfolio project, not legal advice.
