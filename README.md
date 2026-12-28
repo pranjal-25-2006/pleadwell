@@ -1,8 +1,8 @@
 # Pleadwell
 
-An operating system for a law firm: matters, document review, legal research, client messages and workflows that stop for a partner's approval. TypeScript throughout, with a real API, database, logins and access rules behind the interface.
+An operating system for a law firm: a dashboard, calendar, matters, contract review, legal research, client messages, time and fees, and workflows that stop for a partner's approval. TypeScript throughout, with a real API, database, logins and access rules behind the interface.
 
-![The next two weeks of court and filing dates](docs/today.jpg)
+![The dashboard: open matters, what needs a partner, and matters opened and closed](docs/today.jpg)
 
 The firm, its clients and its disputes are invented. The 29 statutes and Supreme Court decisions in the research library are real, but the summaries are short paraphrases written for this project. This is a portfolio project, not legal advice.
 
@@ -25,7 +25,13 @@ The first start creates `data/pleadwell.db` with demo data. The password for eve
 | `kabir@marloweiyer.example` | Associate | Starts workflows, cannot approve them |
 | `meera@marloweiyer.example` | Paralegal | Drafts replies, adds deadlines |
 
+New to law? The app has a **How it works** page that follows one case from the first enquiry to the client's update, in plain words.
+
 `npm run dev` reloads on change. `npm run seed` resets the data. `npm run build:demo` makes one HTML file that runs the same API and SQL inside the browser, for hosting without a server.
+
+### With Neon or another Postgres
+
+Copy `.env.example` to `.env` and set `DATABASE_URL` to the connection string from Neon. The tables and demo data are created on the first start. Without it, the app uses a local SQLite file. `npm run seed -- --yes` wipes and refills whichever database is set.
 
 ### With Claude
 
@@ -33,7 +39,9 @@ It works without a key, on a built-in rules engine. To have Claude do the review
 
 ## What it does
 
-- **Matters.** Stages, parties, team, dates and tasks. Limitation and filing dates can be computed from a rule, with the section it comes from.
+- **Dashboard.** Graphs of matters opened and closed, stages, fees, hours and contract risks, with the dates and approvals that need someone now. Only partners see fees.
+- **Calendar.** Hearings, filings and limitation dates by month.
+- **Matters.** A list or a board you can drag. Parties, team, dates, tasks, time and fees. Limitation and filing dates can be computed from a rule, with the section it comes from.
 - **Intake.** A public enquiry form, a conflict check against every client and party, an engagement letter, then a new matter.
 - **Document review.** Upload PDF, DOCX or text. Risky and missing clauses are listed beside the document, with the exact words marked.
 - **Research.** Plain questions, answers with numbered sources, and a clear "not covered" when the library has nothing.
@@ -53,6 +61,10 @@ It works without a key, on a built-in rules engine. To have Claude do the review
 
 **Nothing leaves without a partner.** Drafts wait in Approvals, where a partner can edit, approve or reject them. The rule is enforced in the API.
 
+**One set of SQL, three databases.** The same queries run on Neon, on a local SQLite file, and on SQLite inside the browser for the one-page demo. The test suite runs on both SQLite and Postgres. See `src/server/db.ts`.
+
+**Two people can press the same button.** A workflow step and an approval are claimed in the database before any work is done, so only one of two partners can decide, even when the API runs as several copies.
+
 **Dates use the firm's calendar.** "Today" is the date in India, not on the server, and adding months clamps to the end of short ones.
 
 ## Layout
@@ -68,12 +80,12 @@ src/web/                 React interface
 test/                    API, engine and Claude tests (npm test)
 ```
 
-Stack: Hono, SQLite through `node:sqlite`, Zod, React, Vite, Vitest.
+Stack: Hono, Postgres (Neon) or SQLite, Zod, React, Vite, Vitest.
 
 ## Limits
 
 - Approved messages are recorded as sent. No email provider is connected.
-- One server process: rate limits are in memory and SQLite is a single file.
+- Rate limits are kept in memory, so on Vercel each copy of the function counts its own.
 - Scanned PDFs need OCR first.
 - Computed dates ignore court holidays, and a lawyer should confirm them.
 - The Claude path is tested against a stand-in server, not the live API.
@@ -81,4 +93,16 @@ Stack: Hono, SQLite through `node:sqlite`, Zod, React, Vite, Vitest.
 
 ## Deploy
 
-The `Dockerfile` builds the app and keeps its data in the `/data` volume. Set `DEMO_PASSWORD`, or a random one is printed on first start. Serve it over HTTPS: in production the session cookie is refused on plain HTTP.
+### Vercel and Neon
+
+1. Import this repository at [vercel.com/new](https://vercel.com/new). `vercel.json` sets the build, so leave the settings as they are.
+2. In the project, open **Storage**, create a Neon database in Singapore, and connect it. This sets `DATABASE_URL`.
+3. Redeploy. The first visit creates the tables and demo data.
+
+This is the public demo: a visitor picks a role instead of signing in, and **the data is wiped and made again each day**. Give it a database of its own. For private use, set `OPEN_DEMO=0` and `DEMO_PASSWORD` in the project's environment variables before the first visit.
+
+The API runs in Singapore, beside the database. Set `FUNCTION_REGION` at build time to move it.
+
+### Docker
+
+The `Dockerfile` builds the app and keeps its data in the `/data` volume, or in Postgres when `DATABASE_URL` is set. Set `DEMO_PASSWORD`, or a random one is printed on first start. Serve it over HTTPS: in production the session cookie is refused on plain HTTP.

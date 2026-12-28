@@ -23,7 +23,16 @@ export interface Message { id: string; matter_id: string; direction: 'in' | 'out
 export interface ThreadRow { matter_id: string; matter: string; ref: string; client: string; last_body: string; last_at: string; needs_reply: number }
 export interface Party { id: string; name: string; role: string }
 export interface AuditRow { id: number; at: string; user: string | null; action: string; detail: string }
+export interface TimeRow { id: string; user: string; worked_on: string; minutes: number; fee: number | null; note: string }
+/** Money is null for anyone who is not a partner. */
+export interface Analytics {
+  months: { month: string; opened: number; closed: number; minutes: number; fees: number | null }[]
+  practices: { name: string; n: number }[]; team: { name: string; minutes: number }[]
+  risks: { clause: string; high: number; medium: number; low: number }[]
+  kpi: { opened_this_month: number; minutes: number; minutes_before: number; fees: number | null; fees_before: number | null; high_risks: number; decided: number }
+}
 export interface MatterFull extends MatterRow {
+  time: { rows: TimeRow[]; minutes: number; fees: number | null }
   team: User[]; parties: Party[]; deadlines: Deadline[]; tasks: Task[]; documents: DocRow[]; messages: Message[]; runs: Run[]; activity: AuditRow[]
 }
 export interface Authority { id: string; title: string; citation: string; kind: 'case' | 'statute'; year: number; topics: string; summary: string }
@@ -43,3 +52,4 @@ export interface Overview {
   counts: { matters: number; documents: number; unreviewed: number; enquiries: number }; stages: { stage: Stage; n: number }[]; runs: Run[]; my_tasks: (Task & { ref: string })[]
 }
 export interface SearchHit { kind: 'matter' | 'document' | 'authority'; id: string; title: string; detail: string }
+export interface Conflict { level: 'conflict' | 'check'; text: string }

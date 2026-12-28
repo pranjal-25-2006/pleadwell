@@ -3,7 +3,9 @@ import { AUTHORITIES } from './authorities.ts'
 import { rulesAi } from './ai/rules.ts'
 import { groundFindings } from './ai/ground.ts'
 import { audit } from './context.ts'
-import { insert, tx, type Db } from './db.ts'
+import { insert, TABLES, type Db } from './db.ts'
+import { seedHistory } from './seed-history.ts'
+import { seedLive } from './seed-live.ts'
 import { PLACEHOLDER, SEED_DOCS } from './seed-docs.ts'
 import { addDays, hashPassword, id, longDate, today } from './util.ts'
 
@@ -58,39 +60,54 @@ const MATTERS: M[] = [
 const workday = (n: number) => { const d = addDays(today(), n), w = new Date(d + 'T00:00:00Z').getUTCDay(); return w === 0 ? addDays(d, 1) : w === 6 ? addDays(d, n < 0 ? -1 : 2) : d }
 const stamp = (n: number, hour: number) => `${addDays(today(), n)}T${String(hour).padStart(2, '0')}:15:00.000Z`
 
-export function seed(db: Db, password = DEMO_PASSWORD) {
+export async function seed(db: Db, password = DEMO_PASSWORD) {
   const password_hash = hashPassword(password)
-  tx(db, () => {
-    for (const [uid, name, email, role] of USERS) insert(db, 'users', { id: uid, name, email, role, password_hash })
-    for (const [cid, name, email] of CLIENTS) insert(db, 'clients', { id: cid, name, email, phone: null })
-    for (const a of AUTHORITIES) insert(db, 'authorities', { ...a })
-    MATTERS.toSorted((a, b) => a.opened - b.opened).forEach((m, i) => {
+  await db.tx(async (db) => {
+    await insert(db, 'users', USERS.map(([uid, name, email, role]) => ({ id: uid, name, email, role, password_hash })))
+    await insert(db, 'clients', CLIENTS.map(([cid, name, email]) => ({ id: cid, name, email, phone: null })))
+    await insert(db, 'authorities', AUTHORITIES.map((a) => ({ ...a })))
+    for (const [i, m] of MATTERS.toSorted((a, b) => a.opened - b.opened).entries()) {
       const opened_on = workday(m.opened)
-      insert(db, 'matters', { id: m.id, ref: `${opened_on.slice(0, 4)}/${String(i + 21).padStart(3, '0')}`, title: m.title, client_id: m.client, practice: m.practice, stage: m.stage, court: m.court ?? null, case_no: m.case_no ?? null, lead_id: m.lead, restricted: m.restricted ? 1 : 0, summary: m.summary, opened_on })
-      m.team.forEach((user_id) => insert(db, 'matter_members', { matter_id: m.id, user_id }))
-      m.parties.forEach(([name, role]) => insert(db, 'parties', { id: id('p'), matter_id: m.id, name, role }))
-      m.deadlines.forEach(([title, n, kind, basis]) => insert(db, 'deadlines', { id: id('dl'), matter_id: m.id, title, due_on: workday(n), kind, basis: basis ?? null }))
-      m.tasks.forEach(([title, who, n, done]) => insert(db, 'tasks', { id: id('t'), matter_id: m.id, title, assignee_id: who, due_on: workday(n), done: done ? 1 : 0 }))
-      m.messages.forEach(([direction, author, n, body], k) => insert(db, 'messages', { id: id('msg'), matter_id: m.id, direction, author, body, created_at: stamp(n, 4 + k), status: direction === 'in' ? 'received' : 'sent' }))
-    })
-    SEED_DOCS.forEach((d, i) => {
+      await insert(db, 'matters', { id: m.id, ref: `${opened_on.slice(0, 4)}/${String(i + 21).padStart(3, '0')}`, title: m.title, client_id: m.client, practice: m.practice, stage: m.stage, court: m.court ?? null, case_no: m.case_no ?? null, lead_id: m.lead, restricted: m.restricted ? 1 : 0, summary: m.summary, opened_on, closed_on: m.stage === 'closed' ? workday(-290) : null })
+      await insert(db, 'matter_members', m.team.map((user_id) => ({ matter_id: m.id, user_id })))
+      if (m.parties.length) await insert(db, 'parties', m.parties.map(([name, role]) => ({ id: id('p'), matter_id: m.id, name, role })))
+      if (m.deadlines.length) await insert(db, 'deadlines', m.deadlines.map(([title, n, kind, basis]) => ({ id: id('dl'), matter_id: m.id, title, due_on: workday(n), kind, basis: basis ?? null })))
+      if (m.tasks.length) await insert(db, 'tasks', m.tasks.map(([title, who, n, done]) => ({ id: id('t'), matter_id: m.id, title, assignee_id: who, due_on: workday(n), done: done ? 1 : 0 })))
+      if (m.messages.length) await insert(db, 'messages', m.messages.map(([direction, author, n, body], k) => ({ id: id('msg'), matter_id: m.id, direction, author, body, created_at: stamp(n, 4 + k), status: direction === 'in' ? 'received' : 'sent' })))
+    }
+    await insert(db, 'documents', SEED_DOCS.map((d, i) => {
       const body = d.body.trim().replace(PLACEHOLDER, (_, n: string) => longDate(addDays(today(), Number(n))))
-      insert(db, 'documents', { id: d.id, matter_id: d.matter_id, title: d.title, kind: d.kind, body, created_at: stamp(-10 + i, 6) })
-    })
-    insert(db, 'enquiries', { id: 'e-1', name: 'Ishaan Batra', email: 'ishaan@example.com', phone: '', adverse: 'Skyline Crest Developers', practice: 'Real estate', details: 'I booked a flat in the same Skyline Crest project. Possession is more than a year late and they are not answering my letters. I would like a refund.', status: 'new', matter_id: null, created_at: stamp(-1, 9) })
-    insert(db, 'enquiries', { id: 'e-2', name: 'Frostline Logistics Ltd.', email: 'counsel@frostline.example', phone: '', adverse: 'Brinewave Foods', practice: 'Commercial contracts', details: 'We need advice on a cold storage agreement we are about to sign with a food company.', status: 'new', matter_id: null, created_at: stamp(0, 3) })
-    audit(db, null, 'seed', 'Demo data created')
+      return { id: d.id, matter_id: d.matter_id, title: d.title, kind: d.kind, body, created_at: stamp(-10 + i, 6) }
+    }))
+    await insert(db, 'enquiries', { id: 'e-1', name: 'Ishaan Batra', email: 'ishaan@example.com', phone: '', adverse: 'Skyline Crest Developers', practice: 'Real estate', details: 'I booked a flat in the same Skyline Crest project. Possession is more than a year late and they are not answering my letters. I would like a refund.', status: 'new', matter_id: null, created_at: stamp(-1, 9) })
+    await insert(db, 'enquiries', { id: 'e-2', name: 'Frostline Logistics Ltd.', email: 'counsel@frostline.example', phone: '', adverse: 'Brinewave Foods', practice: 'Commercial contracts', details: 'We need advice on a cold storage agreement we are about to sign with a food company.', status: 'new', matter_id: null, created_at: stamp(0, 3) })
+    await seedHistory(db)
+    await audit(db, null, 'seed', 'Demo data created')
   })
 }
 
 /** Reviews one contract so that the first visit shows a finished review. Separate from seed because the engine is async. */
 export async function seedReview(db: Db, docId = 'd-flat') {
-  const d = db.get<{ title: string; body: string; matter_id: string }>('SELECT * FROM documents WHERE id = ?', docId)!
+  const d = (await db.get<{ title: string; body: string; matter_id: string }>('SELECT * FROM documents WHERE id = ?', docId))!
   const r = await rulesAi.review(d.title, d.body)
   const { kept } = groundFindings(d.body, r.findings, new Set(AUTHORITIES.map((a) => a.id)))
-  tx(db, () => {
-    kept.forEach((f) => insert(db, 'findings', { id: id('f'), document_id: docId, ...f, status: 'open' }))
-    db.run('UPDATE documents SET summary = ?, reviewed_at = ?, review_engine = ? WHERE id = ?', r.summary, stamp(-3, 7), 'rules', docId)
-    audit(db, 'u-kabir', 'document.review', `Reviewed ${d.title}: ${kept.length} findings`, d.matter_id)
+  await db.tx(async (db) => {
+    await insert(db, 'findings', kept.map((f) => ({ id: id('f'), document_id: docId, ...f, status: 'open' })))
+    await db.run('UPDATE documents SET summary = ?, reviewed_at = ?, review_engine = ? WHERE id = ?', r.summary, stamp(-3, 7), 'rules', docId)
+    await audit(db, 'u-kabir', 'document.review', `Reviewed ${d.title}: ${kept.length} findings`, d.matter_id)
+  })
+}
+
+/** Everything the demo starts with. */
+export async function seedDemo(db: Db, password?: string) { await seed(db, password); await seedReview(db); await seedLive(db) }
+
+/** Demo dates are set relative to the day of seeding, so a public demo starts over each day. Never call this on real data. */
+export async function reseed(db: Db, password?: string, onlyIfOld = false) {
+  await db.tx(async (db) => {
+    await db.lock('reseed')
+    const seeded = await db.get<{ at: string }>(`SELECT at FROM audit WHERE action = 'seed' ORDER BY id DESC LIMIT 1`)
+    if (onlyIfOld && seeded && today(new Date(seeded.at)) === today()) return
+    for (const t of TABLES.toReversed()) await db.run(`DELETE FROM ${t}`)
+    await seedDemo(db, password)
   })
 }

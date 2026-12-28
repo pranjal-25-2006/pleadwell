@@ -1,35 +1,48 @@
-// A deliberately small synchronous interface. Two drivers implement it: node:sqlite on the
-// server, and sql.js when the same API runs inside the browser for the hosted demo.
+// One small interface over the database. Three drivers implement it: Postgres (Neon) for the server,
+// node:sqlite for running without any setup, and sql.js for the demo that lives inside one web page.
+// The SQL in this project is written so that all three accept it. Placeholders are always `?`.
 export type Param = string | number | null
 export interface Db {
-  exec(sql: string): void
-  all<T>(sql: string, ...params: Param[]): T[]
-  get<T>(sql: string, ...params: Param[]): T | undefined
-  run(sql: string, ...params: Param[]): number
+  exec(sql: string): Promise<void>
+  all<T>(sql: string, ...params: Param[]): Promise<T[]>
+  get<T>(sql: string, ...params: Param[]): Promise<T | undefined>
+  run(sql: string, ...params: Param[]): Promise<number>
+  /** Runs fn in a transaction. Use the db it is handed, never the outer one. Nested calls join the outer transaction. */
+  tx<T>(fn: (db: Db) => Promise<T>): Promise<T>
+  /** Until the transaction ends, makes others who ask for the same name wait. SQLite already runs one transaction at a time. */
+  lock(name: string): Promise<void>
 }
+interface SyncDriver { exec(sql: string): void; all(sql: string, params: Param[]): unknown[]; run(sql: string, params: Param[]): number }
 
-let depth = 0
-/** Runs fn in a transaction. Nested calls join the outer one. fn must be synchronous. */
-export function tx<T>(db: Db, fn: () => T): T {
-  if (depth > 0) return fn()
-  db.exec('BEGIN')
-  depth++
-  try {
-    const out = fn()
-    db.exec('COMMIT')
-    return out
-  } catch (e) {
-    db.exec('ROLLBACK')
-    throw e
-  } finally {
-    depth--
+/** Wraps a one-connection SQLite driver so that nothing else can slip in between a transaction's statements. */
+export function sqliteDb(raw: SyncDriver): Db {
+  let last: Promise<unknown> = Promise.resolve()
+  const queue = <T>(fn: () => T | Promise<T>): Promise<T> => { const p = last.then(fn); last = p.catch(() => {}); return p }
+  const inner: Db = {
+    exec: async (sql) => raw.exec(sql), all: async <T>(sql: string, ...p: Param[]) => raw.all(sql, p) as T[], get: async <T>(sql: string, ...p: Param[]) => raw.all(sql, p)[0] as T | undefined,
+    run: async (sql, ...p) => raw.run(sql, p), tx: (fn) => fn(inner), lock: async () => {},
+  }
+  return {
+    exec: (sql) => queue(() => inner.exec(sql)), all: <T>(sql: string, ...p: Param[]) => queue(() => inner.all<T>(sql, ...p)), get: <T>(sql: string, ...p: Param[]) => queue(() => inner.get<T>(sql, ...p)),
+    run: (sql, ...p) => queue(() => inner.run(sql, ...p)), lock: async () => {},
+    tx: (fn) => queue(async () => {
+      raw.exec('BEGIN')
+      try { const out = await fn(inner); raw.exec('COMMIT'); return out } catch (e) { raw.exec('ROLLBACK'); throw e }
+    }),
   }
 }
 
-export function insert(db: Db, table: string, row: Record<string, Param>) {
-  const keys = Object.keys(row)
-  db.run(`INSERT INTO ${table} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`, ...Object.values(row))
+/** Adds one row or many. Rows of one call must have the same columns. */
+export async function insert(db: Db, table: string, rows: Record<string, Param> | Record<string, Param>[]) {
+  const list = Array.isArray(rows) ? rows : [rows]
+  for (let i = 0; i < list.length; i += 400) {
+    const part = list.slice(i, i + 400), keys = Object.keys(part[0]!), one = `(${keys.map(() => '?').join(',')})`
+    await db.run(`INSERT INTO ${table} (${keys.join(',')}) VALUES ${part.map(() => one).join(',')}`, ...part.flatMap((r) => keys.map((k) => r[k]!)))
+  }
 }
+
+/** Parents before children, so that emptying them in reverse never breaks a reference. */
+export const TABLES = ['users', 'sessions', 'clients', 'matters', 'matter_members', 'parties', 'deadlines', 'tasks', 'time_entries', 'documents', 'findings', 'messages', 'authorities', 'research', 'enquiries', 'runs', 'run_steps', 'approvals', 'audit']
 
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
@@ -39,7 +52,7 @@ CREATE TABLE IF NOT EXISTS clients (id TEXT PRIMARY KEY, name TEXT NOT NULL, ema
 CREATE TABLE IF NOT EXISTS matters (id TEXT PRIMARY KEY, ref TEXT NOT NULL UNIQUE, title TEXT NOT NULL, client_id TEXT NOT NULL REFERENCES clients(id),
   practice TEXT NOT NULL, stage TEXT NOT NULL CHECK (stage IN ('intake','active','litigation','settlement','closed')),
   court TEXT, case_no TEXT, lead_id TEXT NOT NULL REFERENCES users(id), restricted INTEGER NOT NULL DEFAULT 0,
-  summary TEXT NOT NULL, opened_on TEXT NOT NULL);
+  summary TEXT NOT NULL, opened_on TEXT NOT NULL, closed_on TEXT);
 CREATE TABLE IF NOT EXISTS matter_members (matter_id TEXT NOT NULL REFERENCES matters(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id), PRIMARY KEY (matter_id, user_id));
 CREATE TABLE IF NOT EXISTS parties (id TEXT PRIMARY KEY, matter_id TEXT NOT NULL REFERENCES matters(id) ON DELETE CASCADE, name TEXT NOT NULL, role TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS deadlines (id TEXT PRIMARY KEY, matter_id TEXT NOT NULL REFERENCES matters(id) ON DELETE CASCADE, title TEXT NOT NULL,
@@ -47,6 +60,9 @@ CREATE TABLE IF NOT EXISTS deadlines (id TEXT PRIMARY KEY, matter_id TEXT NOT NU
 CREATE INDEX IF NOT EXISTS deadlines_due ON deadlines(due_on) WHERE done = 0;
 CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, matter_id TEXT NOT NULL REFERENCES matters(id) ON DELETE CASCADE, title TEXT NOT NULL,
   assignee_id TEXT REFERENCES users(id), due_on TEXT, done INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS time_entries (id TEXT PRIMARY KEY, matter_id TEXT NOT NULL REFERENCES matters(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id),
+  worked_on TEXT NOT NULL, minutes INTEGER NOT NULL CHECK (minutes > 0), rate INTEGER NOT NULL, note TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS time_day ON time_entries(worked_on);
 CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, matter_id TEXT NOT NULL REFERENCES matters(id) ON DELETE CASCADE, title TEXT NOT NULL, kind TEXT NOT NULL,
   body TEXT NOT NULL, created_at TEXT NOT NULL, summary TEXT, reviewed_at TEXT, review_engine TEXT, review_note TEXT);
 CREATE TABLE IF NOT EXISTS findings (id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, clause TEXT NOT NULL,

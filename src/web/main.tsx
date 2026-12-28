@@ -1,17 +1,20 @@
 import '@fontsource-variable/hanken-grotesk'
 import '@fontsource-variable/newsreader'
 import './style.css'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Bell, BookOpen, Briefcase, CalendarClock, CalendarDays, ChevronDown, CircleHelp, FileText, Inbox, LayoutDashboard, LogOut, Menu, MessagesSquare, ScrollText, Search, ShieldCheck, Workflow, type LucideIcon } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Overview as OverviewData, SearchHit } from '../shared/types.ts'
 import { api, ApiError, DEMO, refresh, useData } from './api.ts'
 import { Approvals, Log, Workflows } from './pages/firm.tsx'
 import { Documents, DocumentView } from './pages/documents.tsx'
-import { MatterView, Matters } from './pages/matters.tsx'
+import { Calendar } from './pages/calendar.tsx'
+import { Guide } from './pages/guide.tsx'
+import { Enquiries, MatterView, Matters } from './pages/matters.tsx'
 import { Enquire, Login } from './pages/outside.tsx'
 import { Overview } from './pages/overview.tsx'
 import { Messages, Research } from './pages/desk.tsx'
-import { Load, SessionCtx, ToastCtx, useAct, useSession, type Session } from './ui.tsx'
+import { Avatar, cap, Load, Logo, SessionCtx, ToastCtx, useAct, useSession, type Session } from './ui.tsx'
 
 function useHash() {
   const [h, set] = useState(location.hash.slice(1) || 'today')
@@ -25,7 +28,10 @@ function route(h: string) {
   if (doc) return <DocumentView key={doc} id={doc} />
   if (thread) return <Messages id={thread} />
   switch (h) {
+    case 'calendar': return <Calendar />
+    case 'enquiries': return <Enquiries />
     case 'matters': return <Matters />
+    case 'guide': return <Guide />
     case 'documents': return <Documents />
     case 'research': return <Research />
     case 'messages': return <Messages id={null} />
@@ -35,7 +41,11 @@ function route(h: string) {
     default: return <Overview />
   }
 }
-const NAV = [['today', 'Today'], ['matters', 'Matters'], ['documents', 'Documents'], ['research', 'Research'], ['messages', 'Messages'], ['workflows', 'Workflows'], ['approvals', 'Approvals'], ['log', 'Activity log']] as const
+const NAV: [string, [string, string, LucideIcon][]][] = [
+  ['Firm', [['today', 'Dashboard', LayoutDashboard], ['calendar', 'Calendar', CalendarDays], ['enquiries', 'Enquiries', Inbox], ['matters', 'Matters', Briefcase], ['messages', 'Client messages', MessagesSquare]]],
+  ['Legal work', [['documents', 'Contract review', FileText], ['research', 'Legal research', BookOpen], ['workflows', 'Workflows', Workflow], ['approvals', 'Approvals', ShieldCheck]]],
+  ['Reference', [['log', 'Activity log', ScrollText], ['guide', 'How it works', CircleHelp]]],
+]
 
 function Find() {
   const [q, setQ] = useState(''), [hits, setHits] = useState<SearchHit[] | null>(null)
@@ -49,25 +59,49 @@ function Find() {
   useEffect(() => { const f = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key === 'k') { e.preventDefault(); box.current?.focus() } }; addEventListener('keydown', f); return () => removeEventListener('keydown', f) }, [])
   const close = () => { setQ(''); setHits(null) }
   return <div className="find" onKeyDown={(e) => { if (e.key === 'Escape') close() }}>
-    <input id="find" ref={box} type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search matters, documents, law" aria-label="Search" autoComplete="off" />
+    <Search size={17} aria-hidden="true" /><input id="find" ref={box} type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search the firm" aria-label="Search" autoComplete="off" /><kbd>Ctrl K</kbd>
     {hits && <ul>{hits.length ? hits.map((h) => <li key={h.kind + h.id}><a href={h.kind === 'authority' ? '#research' : `#${h.kind}-${h.id}`} onClick={close}><b>{h.title}</b><span>{h.kind === 'authority' ? 'Law' : h.kind === 'matter' ? 'Matter' : 'Document'}, {h.detail}</span></a></li>) : <li className="none">Nothing matches “{q}”.</li>}</ul>}
   </div>
 }
 
+/** A button with a panel under it. Closes on Escape, on a click elsewhere and after a choice. */
+function Drop({ button, label, className, children }: { button: ReactNode; label: string; className?: string; children: ReactNode }) {
+  const [open, set] = useState(false), box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const off = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) set(false) }, esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { set(false); box.current?.querySelector('button')?.focus() } }
+    addEventListener('pointerdown', off); addEventListener('keydown', esc)
+    return () => { removeEventListener('pointerdown', off); removeEventListener('keydown', esc) }
+  }, [open])
+  return <div className="drop" ref={box}><button className={className} aria-label={label} aria-expanded={open} onClick={() => set(!open)}>{button}</button>{open && <div className="menu" onClick={(e) => { if ((e.target as HTMLElement).closest('a,button')) set(false) }}>{children}</div>}</div>
+}
+
 function Shell({ h, onUser }: { h: string; onUser: () => void }) {
-  const s = useSession(), o = useData<OverviewData>('/overview'), { act } = useAct()
+  const s = useSession(), o = useData<OverviewData>('/overview'), { act } = useAct(), [open, setOpen] = useState(false)
   const base = h.startsWith('matter-') ? 'matters' : h.startsWith('document-') ? 'documents' : h.startsWith('messages-') ? 'messages' : h
+  const all = NAV.flatMap(([, xs]) => xs), here = all.find(([k]) => k === base) ?? all[0]!
+  useEffect(() => { setOpen(false); document.title = `${here[1]} | Pleadwell` }, [h])
+  const badge: Record<string, number | undefined> = { approvals: o.data?.approvals, enquiries: o.data?.counts.enquiries }
+  const late = o.data?.docket.filter((d) => d.due_on < o.data!.today).length ?? 0, soon = o.data?.docket.filter((d) => d.kind === 'limitation').length ?? 0
+  const alerts: [LucideIcon, string, string][] = o.data ? [[ShieldCheck, o.data.approvals, 'waiting for a partner’s approval', '#approvals'], [Inbox, o.data.counts.enquiries, 'new to check for conflicts', '#enquiries'], [CalendarClock, late, 'past due', '#calendar'], [CalendarClock, soon, 'limitation dates in two weeks', '#calendar']].filter((x) => x[1]).map(([i, n, t, a]) => [i as LucideIcon, `${n} ${t}`, a as string]) : []
+  const switchTo = async (id: string) => { if (import.meta.env.MODE === 'demo') (await import('./demo.ts')).actAs(id); onUser() }
   return <div className="shell">
-    <nav className="pad" aria-label="Main">
-      <a className="logo" href="#today">Pleadwell</a>
-      <ul>{NAV.filter(([k]) => k !== 'log' || s.user.role === 'partner').map(([k, l]) => <li key={k}><a href={`#${k}`} aria-current={(base === k || (k === 'today' && !NAV.some(([x]) => x === base))) ? 'page' : undefined}>{l}{k === 'approvals' && !!o.data?.approvals && <em>{o.data.approvals}</em>}{k === 'matters' && !!o.data?.counts.enquiries && <em>{o.data.counts.enquiries} new</em>}</a></li>)}</ul>
-      <div className="who">
-        {DEMO ? <label className="field"><span>Acting as</span><select id="acting" value={s.user.id} onChange={async (e) => { const id = e.target.value; if (import.meta.env.MODE === 'demo') (await import('./demo.ts')).actAs(id); onUser() }}>{s.users.map((u) => <option key={u.id} value={u.id}>{u.name}, {u.role}</option>)}</select></label>
-          : <><b>{s.user.name}</b><span>{s.user.role}</span><button className="link" onClick={() => act(() => api('POST', '/logout')).then(() => dispatchEvent(new Event('signed-out')))}>Sign out</button></>}
-        <small>{s.engine === 'claude' ? 'Drafting and research by Claude' : 'Running on the built-in rules engine'}. {DEMO ? 'The firm and its cases are invented. This demo keeps its data in the page and resets when you reload.' : ''}</small>
-      </div>
+    <button className={`scrim ${open ? 'open' : ''}`} aria-label="Close menu" tabIndex={open ? 0 : -1} onClick={() => setOpen(false)} />
+    <nav className={`side ${open ? 'open' : ''}`} aria-label="Main">
+      <a className="logo" href="#today"><Logo />Pleadwell</a>
+      {NAV.map(([group, xs]) => <div key={group}><h2>{group}</h2><ul>{xs.filter(([k]) => k !== 'log' || s.user.role === 'partner').map(([k, l, Icon]) => <li key={k}><a href={`#${k}`} aria-current={here[0] === k ? 'page' : undefined}><Icon size={18} aria-hidden="true" />{l}{!!badge[k] && <em>{badge[k]}</em>}</a></li>)}</ul></div>)}
+      <div className="rule"><b><ShieldCheck size={16} aria-hidden="true" />A lawyer decides</b>Drafts stay inside until a partner approves them.</div>
     </nav>
-    <main><Find />{route(h)}</main>
+    <div>
+      <header className="top"><button className="icon burger" aria-label="Open menu" onClick={() => setOpen(true)}><Menu size={19} /></button>
+        <div className="crumb"><a href="#today">Marlowe Iyer &amp; Co.</a><span>/</span><b>{here[1]}</b></div><Find />
+        <Drop className="icon" label={`Notifications, ${alerts.length}`} button={<><Bell size={18} />{alerts.length > 0 && <i className="dot" />}</>}><h2>Needs you</h2>{alerts.length ? <ul>{alerts.map(([Icon, t, a]) => <li key={t}><a href={a}><Icon size={17} aria-hidden="true" />{t}</a></li>)}</ul> : <p>You’re up to date.</p>}</Drop>
+        <Drop className="me" label={`${s.user.name}, ${s.user.role}`} button={<><Avatar name={s.user.name} /><span>{s.user.name}<small>{cap(s.user.role)}</small></span><ChevronDown size={16} /></>}>
+          {DEMO ? <><h2>Look at the firm as</h2><ul>{s.users.map((u) => <li key={u.id}><button aria-pressed={u.id === s.user.id} onClick={() => switchTo(u.id)}><Avatar name={u.name} sm /><span>{u.name}<small>{cap(u.role)}</small></span></button></li>)}</ul></>
+            : <><p><b>{s.user.name}</b><small>{s.user.email}</small></p><ul><li><button onClick={() => act(() => api('POST', '/logout')).then(() => dispatchEvent(new Event('signed-out')))}><LogOut size={17} />Sign out</button></li></ul></>}</Drop>
+      </header>
+      <main>{route(h)}<p className="foot">{s.engine === 'claude' ? 'Drafting and research by Claude.' : 'Drafting and research by the built-in rules engine.'} The firm, its clients and its cases are invented.{DEMO && ' This demo keeps its data in the page and starts over when you reload.'}</p></main>
+    </div>
   </div>
 }
 

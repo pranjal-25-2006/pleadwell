@@ -24,7 +24,7 @@ const app = () => setup(claudeAi({ client: new Anthropic({ apiKey: 'test', baseU
 it('keeps only findings whose quote is in the document', async () => {
   const f = { clause: 'Disputes', severity: 'high', title: 'T', explanation: 'E', suggestion: 'S', authority_id: 'perkins' }
   reply = { text: JSON.stringify({ summary: 'Two points.', findings: [{ ...f, quote: 'Disputes shall be decided by a sole arbitrator nominated by the Company.' }, { ...f, title: 'Invented', quote: 'The Supplier waives all rights forever.' }] }) }
-  const { data } = await (await app().login('anika')).post<DocFull>('/documents/d-msa/review')
+  const { data } = await (await (await app()).login('anika')).post<DocFull>('/documents/d-msa/review')
   expect(data.review_engine).toBe('claude')
   expect(data.findings.map((x) => x.title)).toEqual(['T'])
   expect(data.review_note).toContain('1 finding was dropped')
@@ -35,12 +35,12 @@ it('keeps only findings whose quote is in the document', async () => {
 })
 it('never shows a citation that was not retrieved', async () => {
   reply = { text: JSON.stringify({ paragraphs: [{ text: 'Real.', sources: ['murgai'] }, { text: 'Invented v. Nobody says so.', sources: ['nobody'] }] }) }
-  const { data } = await (await app().login('anika')).post<ResearchRow>('/research', { question: 'Is a non-compete valid after employment ends?' })
+  const { data } = await (await (await app()).login('anika')).post<ResearchRow>('/research', { question: 'Is a non-compete valid after employment ends?' })
   expect(data.answer.paragraphs).toEqual([{ text: 'Real.', sources: ['murgai'] }])
 })
 it.each([['an outage', { status: 500 }], ['a refusal', { stop: 'refusal', text: '{}' }], ['broken JSON', { text: '{"summary":' }]])('falls back to the rules after %s and says so', async (_n, r) => {
   reply = r
-  const { data } = await (await app().login('anika')).post<DocFull>('/documents/d-msa/review')
+  const { data } = await (await (await app()).login('anika')).post<DocFull>('/documents/d-msa/review')
   expect(data.review_engine).toBe('rules')
   expect(data.review_note).toContain('Claude did not return a usable answer')
   expect(data.findings.length).toBeGreaterThan(4)
